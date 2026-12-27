@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { createLearningSupabaseClient } from "./supabase-learning";
 import { requireLearningAuth } from "./learning-auth";
 
@@ -29,37 +30,23 @@ export type StudentProfile = {
   updated_at?: string;
 };
 
-
 /* =========================================================
- * Get Current Student Profile
- *
- * Returns:
- *
- *   exists = false
- *       → new student / onboarding required
- *
- *   exists = true
- *       → existing student
+ * Get Current Student Profile (Cached per request)
  * ========================================================= */
 
-export async function getStudentProfile(): Promise<StudentProfile> {
+export const getStudentProfile = cache(async (): Promise<StudentProfile> => {
   await requireLearningAuth();
 
   const supabase = await createLearningSupabaseClient();
 
-  const { data, error } = await supabase.rpc(
-    "get_student_profile"
-  );
+  const { data, error } = await supabase.rpc("get_student_profile");
 
   if (error) {
-    throw new Error(
-      `Failed to load student profile: ${error.message}`
-    );
+    throw new Error(`Failed to load student profile: ${error.message}`);
   }
 
   return data as StudentProfile;
-}
-
+});
 
 /* =========================================================
  * Create Student Profile
@@ -82,33 +69,23 @@ export async function createStudentProfile({
 
   const supabase = await createLearningSupabaseClient();
 
-  const { data, error } = await supabase.rpc(
-    "create_student_profile",
-    {
-      p_full_name: fullName,
-      p_program_id: programId,
-      p_board: board,
-      p_school_name: schoolName ?? null,
-      p_preferred_language:
-        preferredLanguage ?? "English",
-    }
-  );
+  const { data, error } = await supabase.rpc("create_student_profile", {
+    p_full_name: fullName,
+    p_program_id: programId,
+    p_board: board,
+    p_school_name: schoolName ?? null,
+    p_preferred_language: preferredLanguage ?? "English",
+  });
 
   if (error) {
-    throw new Error(
-      `Failed to create student profile: ${error.message}`
-    );
+    throw new Error(`Failed to create student profile: ${error.message}`);
   }
 
   return data as StudentProfile;
 }
 
-
 /* =========================================================
  * Update Student Profile
- *
- * user_id is NEVER accepted from the client.
- * Database resolves it from auth.jwt().
  * ========================================================= */
 
 export async function updateStudentProfile({
@@ -128,22 +105,16 @@ export async function updateStudentProfile({
 
   const supabase = await createLearningSupabaseClient();
 
-  const { data, error } = await supabase.rpc(
-    "update_student_profile",
-    {
-      p_full_name: fullName,
-      p_program_id: programId,
-      p_board: board,
-      p_school_name: schoolName ?? null,
-      p_preferred_language:
-        preferredLanguage ?? "English",
-    }
-  );
+  const { data, error } = await supabase.rpc("update_student_profile", {
+    p_full_name: fullName,
+    p_program_id: programId,
+    p_board: board,
+    p_school_name: schoolName ?? null,
+    p_preferred_language: preferredLanguage ?? "English",
+  });
 
   if (error) {
-    throw new Error(
-      `Failed to update student profile: ${error.message}`
-    );
+    throw new Error(`Failed to update student profile: ${error.message}`);
   }
 
   return data as StudentProfile;

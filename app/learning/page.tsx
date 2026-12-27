@@ -88,20 +88,21 @@ export default async function LearningPage({
   }
 
   /* =====================================================
-   * Load Student Dashboard
-   *
-   * Existing MCQ dashboard remains unchanged.
-   *
-   * Subjective evaluations are loaded separately so we
-   * do not modify the existing dashboard service.
+   * Load Student Dashboard & Subjective Evaluations in Parallel
    * ===================================================== */
-  const dashboard = await getStudentDashboard();
-  const subjectiveEvaluations = await getStudentSubjectiveEvaluations();
+  const [dashboard, subjectiveEvaluations, searchParamsValue] =
+    await Promise.all([
+      getStudentDashboard(),
+      getStudentSubjectiveEvaluations(),
+      searchParams ?? Promise.resolve<{ subject?: string | string[] }>({}),
+    ]);
 
   /* =====================================================
    * Determine existing class route
    * ===================================================== */
-  const classSlug = dashboard.student.programSlug ?? getClassSlug(dashboard.student.programName ?? null);
+  const classSlug =
+    dashboard.student.programSlug ??
+    getClassSlug(dashboard.student.programName ?? null);
 
   /*
    * ============================================================
@@ -122,35 +123,73 @@ export default async function LearningPage({
    * Existing Mathematics routes remain unchanged.
    * ============================================================
    */
-  const searchParamsValue = searchParams ? await searchParams : {};
   const requestedSubjectValue = searchParamsValue.subject;
   const requestedSubject = Array.isArray(requestedSubjectValue)
     ? requestedSubjectValue[0] ?? null
     : requestedSubjectValue ?? null;
 
-  const normalizedRequestedSubject = requestedSubject?.trim().toLowerCase() || null;
+  const normalizedRequestedSubject =
+    requestedSubject?.trim().toLowerCase() || null;
+
   const { subjects } = await getLearningSubjects(classSlug);
 
   const findSubject = (name: string) =>
-    subjects.find((subject) => subject.display_name.trim().toLowerCase() === name.trim().toLowerCase()) ?? null;
+    subjects.find(
+      (subject) =>
+        subject.display_name.trim().toLowerCase() === name.trim().toLowerCase(),
+    ) ?? null;
 
-  const mathematicsSubject = findSubject("Mathematics");
   const scienceSubject = findSubject("Science");
 
   const isMathematics = normalizedRequestedSubject === "mathematics";
   const isScience = normalizedRequestedSubject === "science";
+  const isScienceBranchRequest =
+    normalizedRequestedSubject === "physics" ||
+    normalizedRequestedSubject === "chemistry" ||
+    normalizedRequestedSubject === "biology";
 
-  const scienceBranches = scienceSubject
-    ? await getLearningCurriculum(classSlug, { parentNodeId: scienceSubject.id })
-    : [];
+  /* =====================================================
+   * Fetch science branches only when Science or its branch is open
+   * ===================================================== */
+  const scienceBranches =
+    scienceSubject && (isScience || isScienceBranchRequest)
+      ? await getLearningCurriculum(classSlug, {
+          parentNodeId: scienceSubject.id,
+        })
+      : [];
 
-  const accessProductsByNodeId = await getLearningAccessProducts({
-    curriculumNodeIds: [
-      ...subjects.map((subject) => subject.id),
-      ...scienceBranches.map((branch) => branch.id),
-    ],
-    productType: "SUBJECT",
-  });
+  const selectedScienceBranch = isScienceBranchRequest
+    ? scienceBranches.find(
+        (branch) =>
+          branch.display_name.trim().toLowerCase() ===
+          normalizedRequestedSubject,
+      ) ?? null
+    : null;
+
+  const subjectHubMode =
+    normalizedRequestedSubject === null ||
+    normalizedRequestedSubject === "" ||
+    (!isMathematics && !isScience && !selectedScienceBranch);
+
+  /* =====================================================
+   * Fetch access products & entitlements only on Subject Hub or Science view
+   * ===================================================== */
+  const needsAccessCards = subjectHubMode || isScience;
+  const nodeIdsForAccess = subjectHubMode
+    ? subjects.map((subject) => subject.id)
+    : isScience
+      ? scienceBranches.map((branch) => branch.id)
+      : [];
+
+  const accessProductsByNodeId: Awaited<
+    ReturnType<typeof getLearningAccessProducts>
+  > =
+    needsAccessCards && nodeIdsForAccess.length > 0
+      ? await getLearningAccessProducts({
+          curriculumNodeIds: nodeIdsForAccess,
+          productType: "SUBJECT",
+        })
+      : new Map();
 
   /*
    * Check which of the displayed subject products the student
@@ -186,23 +225,9 @@ export default async function LearningPage({
     }
   }
 
-  const selectedScienceBranch =
-    normalizedRequestedSubject === "physics" ||
-    normalizedRequestedSubject === "chemistry" ||
-    normalizedRequestedSubject === "biology"
-      ? scienceBranches.find((branch) => branch.display_name.trim().toLowerCase() === normalizedRequestedSubject) ?? null
-      : null;
-
-  const selectedScienceChapters = selectedScienceBranch
-    ? await getLearningCurriculum(classSlug, { parentNodeId: selectedScienceBranch.id, includeLockedNotes: true })
-    : [];
-
-  const subjectHubMode =
-    normalizedRequestedSubject === null ||
-    normalizedRequestedSubject === "" ||
-    (!isMathematics && !isScience && !selectedScienceBranch);
-
-  const scienceContentSubject = selectedScienceBranch ? normalizedRequestedSubject : null;
+  const scienceContentSubject = selectedScienceBranch
+    ? normalizedRequestedSubject
+    : null;
 
   /*
    * Keep Mathematics navigation unchanged.
@@ -323,171 +348,175 @@ export default async function LearningPage({
                   : "Build understanding through notes, practise what you know, or express your mathematical thinking through written practice."}
               </p>
             </div>
-{subjectHubMode && (
-  <div className="grid gap-5 md:grid-cols-2">
-    {subjects.map((subject) => {
-      const key = subject.display_name.trim().toLowerCase();
-      const isMath = key === "mathematics";
-      const accessProduct = accessProductsByNodeId.get(subject.id);
-      const hasAccess = accessProduct
-        ? ownedProductIds.has(accessProduct.id)
-        : false;
-      const exploreHref = `/learning?subject=${encodeURIComponent(key)}`;
 
-      return (
-        <div
-          key={subject.id}
-          className="flex min-h-[250px] flex-col rounded-3xl border border-slate-200 bg-white p-7 shadow-sm transition-all hover:border-blue-300 hover:shadow-md dark:border-slate-800 dark:bg-slate-900 dark:shadow-none dark:hover:border-blue-700"
-        >
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 text-xl font-bold text-blue-700 dark:bg-blue-500/10 dark:text-blue-400">
-            {isMath ? "∑" : "⚗"}
-          </div>
+            {subjectHubMode && (
+              <div className="grid gap-5 md:grid-cols-2">
+                {subjects.map((subject) => {
+                  const key = subject.display_name.trim().toLowerCase();
+                  const isMath = key === "mathematics";
+                  const accessProduct = accessProductsByNodeId.get(subject.id);
+                  const hasAccess = accessProduct
+                    ? ownedProductIds.has(accessProduct.id)
+                    : false;
+                  const exploreHref = `/learning?subject=${encodeURIComponent(key)}`;
 
-          <p className="mt-6 text-xs font-semibold uppercase tracking-widest text-blue-700 dark:text-blue-400">
-            Subject
-          </p>
+                  return (
+                    <div
+                      key={subject.id}
+                      className="flex min-h-[250px] flex-col rounded-3xl border border-slate-200 bg-white p-7 shadow-sm transition-all hover:border-blue-300 hover:shadow-md dark:border-slate-800 dark:bg-slate-900 dark:shadow-none dark:hover:border-blue-700"
+                    >
+                      <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 text-xl font-bold text-blue-700 dark:bg-blue-500/10 dark:text-blue-400">
+                        {isMath ? "∑" : "⚗"}
+                      </div>
 
-          <h3 className="mt-2 text-2xl font-bold text-slate-900 dark:text-slate-100">
-            {subject.display_name}
-          </h3>
+                      <p className="mt-6 text-xs font-semibold uppercase tracking-widest text-blue-700 dark:text-blue-400">
+                        Subject
+                      </p>
 
-          <p className="mt-3 flex-1 text-sm leading-6 text-slate-600 dark:text-slate-400">
-            {subject.description ??
-              (isMath
-                ? "Continue with the existing Mathematics learning engine."
-                : "Explore the branches of Science through the same learning engine.")}
-          </p>
+                      <h3 className="mt-2 text-2xl font-bold text-slate-900 dark:text-slate-100">
+                        {subject.display_name}
+                      </h3>
 
-          {accessProduct && (
-            <p className="mt-5 text-sm font-semibold text-slate-800 dark:text-slate-200">
-              Access price:{" "}
-              {(accessProduct.amountPaise / 100).toLocaleString("en-IN", {
-                style: "currency",
-                currency: accessProduct.currency,
-                maximumFractionDigits: 2,
-              })}
-            </p>
-          )}
+                      <p className="mt-3 flex-1 text-sm leading-6 text-slate-600 dark:text-slate-400">
+                        {subject.description ??
+                          (isMath
+                            ? "Continue with the existing Mathematics learning engine."
+                            : "Explore the branches of Science through the same learning engine.")}
+                      </p>
 
-          <div className="mt-5 flex flex-wrap items-center gap-3">
-            <Link
-              href={`/learning?subject=${encodeURIComponent(key)}`}
-              className="inline-flex items-center justify-center rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500"
-            >
-              Explore learning
-            </Link>
+                      {accessProduct && (
+                        <p className="mt-5 text-sm font-semibold text-slate-800 dark:text-slate-200">
+                          Access price:{" "}
+                          {(accessProduct.amountPaise / 100).toLocaleString("en-IN", {
+                            style: "currency",
+                            currency: accessProduct.currency,
+                            maximumFractionDigits: 2,
+                          })}
+                        </p>
+                      )}
 
-            {accessProduct && (
-              <Link
-                href={
-                  hasAccess
-                    ? exploreHref
-                    : `/learning/access?productId=${encodeURIComponent(
-                        accessProduct.id,
-                      )}&returnTo=${encodeURIComponent("/learning")}`
-                }
-                className="inline-flex items-center justify-center rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:border-blue-400 hover:text-blue-700 dark:border-slate-700 dark:text-slate-200 dark:hover:border-blue-500 dark:hover:text-blue-400"
-              >
-                {hasAccess ? "Continue learning →" : "Go deeper →"}
-              </Link>
+                      <div className="mt-5 flex flex-wrap items-center gap-3">
+                        <Link
+                          href={`/learning?subject=${encodeURIComponent(key)}`}
+                          className="inline-flex items-center justify-center rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500"
+                        >
+                          Explore learning
+                        </Link>
+
+                        {accessProduct && (
+                          <Link
+                            href={
+                              hasAccess
+                                ? exploreHref
+                                : `/learning/access?productId=${encodeURIComponent(
+                                    accessProduct.id,
+                                  )}&returnTo=${encodeURIComponent("/learning")}`
+                            }
+                            className="inline-flex items-center justify-center rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:border-blue-400 hover:text-blue-700 dark:border-slate-700 dark:text-slate-200 dark:hover:border-blue-500 dark:hover:text-blue-400"
+                          >
+                            {hasAccess ? "Continue learning →" : "Go deeper →"}
+                          </Link>
+                        )}
+                      </div>
+
+                      <p className="mt-3 text-xs leading-5 text-slate-500 dark:text-slate-400">
+                        You can continue exploring available free resources without purchasing access.
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
             )}
-          </div>
-
-          <p className="mt-3 text-xs leading-5 text-slate-500 dark:text-slate-400">
-            You can continue exploring available free resources without purchasing access.
-          </p>
-        </div>
-      );
-    })}
-  </div>
-)}
 
             {isScience && scienceSubject && (
-  <div className="grid gap-5 md:grid-cols-3">
-    {scienceBranches.map((branch) => {
-      const key = branch.display_name.trim().toLowerCase();
-      const accessProduct = accessProductsByNodeId.get(branch.id);
-      const hasAccess = accessProduct
-        ? ownedProductIds.has(accessProduct.id)
-        : false;
-      const exploreHref = `/learning?subject=${encodeURIComponent(key)}`;
+              <div className="grid gap-5 md:grid-cols-3">
+                {scienceBranches.map((branch) => {
+                  const key = branch.display_name.trim().toLowerCase();
+                  const accessProduct = accessProductsByNodeId.get(branch.id);
+                  const hasAccess = accessProduct
+                    ? ownedProductIds.has(accessProduct.id)
+                    : false;
+                  const exploreHref = `/learning?subject=${encodeURIComponent(key)}`;
 
-      const formattedPrice = accessProduct
-        ? (accessProduct.amountPaise / 100).toLocaleString("en-IN", {
-            style: "currency",
-            currency: accessProduct.currency,
-            maximumFractionDigits: 2,
-          })
-        : null;
+                  const formattedPrice = accessProduct
+                    ? (accessProduct.amountPaise / 100).toLocaleString("en-IN", {
+                        style: "currency",
+                        currency: accessProduct.currency,
+                        maximumFractionDigits: 2,
+                      })
+                    : null;
 
-      return (
-        <div
-          key={branch.id}
-          className="flex min-h-[250px] flex-col rounded-3xl border border-slate-200 bg-white p-7 shadow-sm dark:border-slate-800 dark:bg-slate-900 dark:shadow-none"
-        >
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 text-xl font-bold text-blue-700 dark:bg-blue-500/10 dark:text-blue-400">
-            {branch.display_name.charAt(0)}
-          </div>
+                  return (
+                    <div
+                      key={branch.id}
+                      className="flex min-h-[250px] flex-col rounded-3xl border border-slate-200 bg-white p-7 shadow-sm dark:border-slate-800 dark:bg-slate-900 dark:shadow-none"
+                    >
+                      <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 text-xl font-bold text-blue-700 dark:bg-blue-500/10 dark:text-blue-400">
+                        {branch.display_name.charAt(0)}
+                      </div>
 
-          <p className="mt-6 text-xs font-semibold uppercase tracking-widest text-blue-700 dark:text-blue-400">
-            Science
-          </p>
+                      <p className="mt-6 text-xs font-semibold uppercase tracking-widest text-blue-700 dark:text-blue-400">
+                        Science
+                      </p>
 
-          <h3 className="mt-2 text-2xl font-bold text-slate-900 dark:text-slate-100">
-            {branch.display_name}
-          </h3>
+                      <h3 className="mt-2 text-2xl font-bold text-slate-900 dark:text-slate-100">
+                        {branch.display_name}
+                      </h3>
 
-          <p className="mt-3 flex-1 text-sm leading-6 text-slate-600 dark:text-slate-400">
-            {branch.description ??
-              `Explore ${branch.display_name} chapter by chapter.`}
-          </p>
+                      <p className="mt-3 flex-1 text-sm leading-6 text-slate-600 dark:text-slate-400">
+                        {branch.description ??
+                          `Explore ${branch.display_name} chapter by chapter.`}
+                      </p>
 
-          {formattedPrice && (
-            <p className="mt-5 text-lg font-semibold text-slate-900 dark:text-slate-100">
-              {formattedPrice}
-            </p>
-          )}
+                      {formattedPrice && (
+                        <p className="mt-5 text-lg font-semibold text-slate-900 dark:text-slate-100">
+                          {formattedPrice}
+                        </p>
+                      )}
 
-          <div className="mt-5 flex flex-wrap items-center gap-3">
-            <Link
-              href={`/learning?subject=${encodeURIComponent(key)}`}
-              className="inline-flex items-center justify-center rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700"
-            >
-              Explore {branch.display_name}
-              <span className="ml-1">→</span>
-            </Link>
+                      <div className="mt-5 flex flex-wrap items-center gap-3">
+                        <Link
+                          href={`/learning?subject=${encodeURIComponent(key)}`}
+                          className="inline-flex items-center justify-center rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700"
+                        >
+                          Explore {branch.display_name}
+                          <span className="ml-1">→</span>
+                        </Link>
 
-            {accessProduct && (
-              <Link
-                href={
-                  hasAccess
-                    ? exploreHref
-                    : `/learning/access?productId=${encodeURIComponent(
-                        accessProduct.id,
-                      )}&returnTo=${encodeURIComponent(
-                        "/learning?subject=science",
-                      )}`
-                }
-                className="inline-flex items-center justify-center rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:border-blue-400 hover:text-blue-700 dark:border-slate-700 dark:text-slate-200 dark:hover:border-blue-500 dark:hover:text-blue-400"
-              >
-                {hasAccess ? "Continue learning →" : "Go deeper →"}
-              </Link>
+                        {accessProduct && (
+                          <Link
+                            href={
+                              hasAccess
+                                ? exploreHref
+                                : `/learning/access?productId=${encodeURIComponent(
+                                    accessProduct.id,
+                                  )}&returnTo=${encodeURIComponent(
+                                    "/learning?subject=science",
+                                  )}`
+                            }
+                            className="inline-flex items-center justify-center rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:border-blue-400 hover:text-blue-700 dark:border-slate-700 dark:text-slate-200 dark:hover:border-blue-500 dark:hover:text-blue-400"
+                          >
+                            {hasAccess ? "Continue learning →" : "Go deeper →"}
+                          </Link>
+                        )}
+                      </div>
+
+                      <p className="mt-3 text-xs leading-5 text-slate-500 dark:text-slate-400">
+                        You can continue exploring the available learning resources without purchasing access.
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
             )}
-          </div>
-
-          <p className="mt-3 text-xs leading-5 text-slate-500 dark:text-slate-400">
-            You can continue exploring the available learning resources without purchasing access.
-          </p>
-        </div>
-      );
-    })}
-  </div>
-)}
 
             {isMathematics && (
               <>
                 <div className="mb-4">
-                  <Link href="/learning" className="text-sm font-semibold text-blue-700 hover:text-blue-800 dark:text-blue-400">
+                  <Link
+                    href="/learning"
+                    className="text-sm font-semibold text-blue-700 hover:text-blue-800 dark:text-blue-400"
+                  >
                     ← All Subjects
                   </Link>
                 </div>
@@ -559,10 +588,16 @@ export default async function LearningPage({
             {selectedScienceBranch && (
               <>
                 <div className="mb-4 flex flex-wrap items-center gap-4">
-                  <Link href="/learning" className="text-sm font-semibold text-blue-700 hover:text-blue-800 dark:text-blue-400">
+                  <Link
+                    href="/learning"
+                    className="text-sm font-semibold text-blue-700 hover:text-blue-800 dark:text-blue-400"
+                  >
                     ← All Subjects
                   </Link>
-                  <Link href="/learning?subject=science" className="text-sm font-semibold text-blue-700 hover:text-blue-800 dark:text-blue-400">
+                  <Link
+                    href="/learning?subject=science"
+                    className="text-sm font-semibold text-blue-700 hover:text-blue-800 dark:text-blue-400"
+                  >
                     ← Science
                   </Link>
                 </div>
@@ -574,8 +609,12 @@ export default async function LearningPage({
                     <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 text-xl font-bold text-blue-700 dark:bg-blue-500/10 dark:text-blue-400">
                       ?
                     </div>
-                    <p className="mt-6 text-xs font-semibold uppercase tracking-widest text-blue-700 dark:text-blue-400">Practice</p>
-                    <h3 className="mt-2 text-2xl font-bold text-slate-900 dark:text-slate-100">MCQ Practice</h3>
+                    <p className="mt-6 text-xs font-semibold uppercase tracking-widest text-blue-700 dark:text-blue-400">
+                      Practice
+                    </p>
+                    <h3 className="mt-2 text-2xl font-bold text-slate-900 dark:text-slate-100">
+                      MCQ Practice
+                    </h3>
                     <p className="mt-3 flex-1 text-sm leading-6 text-slate-600 dark:text-slate-400">
                       Practice {selectedScienceBranch.display_name} chapter-wise questions, track your performance, and understand where you need more attention.
                     </p>
@@ -590,8 +629,12 @@ export default async function LearningPage({
                     <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 text-xl font-bold text-blue-700 dark:bg-blue-500/10 dark:text-blue-400">
                       ◫
                     </div>
-                    <p className="mt-6 text-xs font-semibold uppercase tracking-widest text-blue-700 dark:text-blue-400">Understand</p>
-                    <h3 className="mt-2 text-2xl font-bold text-slate-900 dark:text-slate-100">Notes</h3>
+                    <p className="mt-6 text-xs font-semibold uppercase tracking-widest text-blue-700 dark:text-blue-400">
+                      Understand
+                    </p>
+                    <h3 className="mt-2 text-2xl font-bold text-slate-900 dark:text-slate-100">
+                      Notes
+                    </h3>
                     <p className="mt-3 flex-1 text-sm leading-6 text-slate-600 dark:text-slate-400">
                       Explore {selectedScienceBranch.display_name} chapter-wise notes designed to build conceptual clarity before you begin practicing.
                     </p>
@@ -606,8 +649,12 @@ export default async function LearningPage({
                     <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 text-xl font-bold text-blue-700 dark:bg-blue-500/10 dark:text-blue-400">
                       ✎
                     </div>
-                    <p className="mt-6 text-xs font-semibold uppercase tracking-widest text-blue-700 dark:text-blue-400">Think & Write</p>
-                    <h3 className="mt-2 text-2xl font-bold text-slate-900 dark:text-slate-100">Subjective Questions</h3>
+                    <p className="mt-6 text-xs font-semibold uppercase tracking-widest text-blue-700 dark:text-blue-400">
+                      Think & Write
+                    </p>
+                    <h3 className="mt-2 text-2xl font-bold text-slate-900 dark:text-slate-100">
+                      Subjective Questions
+                    </h3>
                     <p className="mt-3 flex-1 text-sm leading-6 text-slate-600 dark:text-slate-400">
                       Solve {selectedScienceBranch.display_name} questions in your own words, express your thinking, and improve through guided feedback.
                     </p>
@@ -635,7 +682,14 @@ export default async function LearningPage({
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <StatCard label="Tests Attempted" value={dashboard.stats.testsAttempted} />
               <StatCard label="Tests Completed" value={dashboard.stats.testsCompleted} />
-              <StatCard label="Average Score" value={dashboard.stats.averagePercentage !== null ? `${dashboard.stats.averagePercentage}%` : "—"} />
+              <StatCard
+                label="Average Score"
+                value={
+                  dashboard.stats.averagePercentage !== null
+                    ? `${dashboard.stats.averagePercentage}%`
+                    : "—"
+                }
+              />
               <StatCard label="Questions Answered" value={dashboard.stats.questionsAnswered} />
             </div>
           </section>
@@ -678,7 +732,10 @@ export default async function LearningPage({
             ) : (
               <div className="mt-6 space-y-3">
                 {subjectiveEvaluations.map((evaluation) => {
-                  const percentage = evaluation.max_marks > 0 ? Math.round((evaluation.final_marks / evaluation.max_marks) * 100) : 0;
+                  const percentage =
+                    evaluation.max_marks > 0
+                      ? Math.round((evaluation.final_marks / evaluation.max_marks) * 100)
+                      : 0;
                   return (
                     <Link
                       key={evaluation.attempt_id}
@@ -692,7 +749,8 @@ export default async function LearningPage({
                             {evaluation.set_title}
                           </h3>
                           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                            {evaluation.question_count} questions {" • "} Attempt {evaluation.attempt_number}
+                            {evaluation.question_count} questions {" • "} Attempt{" "}
+                            {evaluation.attempt_number}
                           </p>
                           {evaluation.evaluated_at && (
                             <p className="mt-2 text-xs text-slate-400">
@@ -774,13 +832,19 @@ export default async function LearningPage({
 /* =========================================================
  * Attempt History Card
  * ========================================================= */
-function AttemptHistoryCard({ attempt }: { attempt: Awaited<ReturnType<typeof getStudentDashboard>>["recentAttempts"][number] }) {
+function AttemptHistoryCard({
+  attempt,
+}: {
+  attempt: Awaited<ReturnType<typeof getStudentDashboard>>["recentAttempts"][number];
+}) {
   const isSubmitted = attempt.status === "SUBMITTED";
   const isInProgress = attempt.status === "IN_PROGRESS";
-  const percentage = typeof attempt.percentage === "number" ? `${attempt.percentage}%` : "—";
+  const percentage =
+    typeof attempt.percentage === "number" ? `${attempt.percentage}%` : "—";
   const score = typeof attempt.score === "number" ? attempt.score : "—";
   const chapterName = attempt.chapter?.display_name ?? "Chapter";
-  const resourceTitle = attempt.resource?.title ?? attempt.tests?.title ?? "MCQ Practice Set";
+  const resourceTitle =
+    attempt.resource?.title ?? attempt.tests?.title ?? "MCQ Practice Set";
   const formattedDate = attempt.submitted_at
     ? formatAttemptDate(attempt.submitted_at)
     : attempt.updated_at

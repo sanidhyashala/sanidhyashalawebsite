@@ -1,7 +1,6 @@
+import { cache } from "react";
 import { createAdminSupabaseClient } from "@/app/lib/admin/supabase-admin";
-
 import { createLearningSupabaseClient } from "./supabase-learning";
-
 import { requireLearningAuth } from "./learning-auth";
 
 type GetLearningCurriculumOptions = {
@@ -17,17 +16,8 @@ type GetLearningCurriculumOptions = {
    * When omitted:
    *   Root Subject -> Direct Children
    *
-   * Example Mathematics:
-   *   Mathematics -> Chapters
-   *
    * When provided:
    *   Parent Node -> Direct Children
-   *
-   * Example Science:
-   *   Science -> Physics / Chemistry / Biology
-   *
-   * Example Physics:
-   *   Physics -> Physics Chapters
    */
   parentNodeId?: string;
 };
@@ -45,11 +35,6 @@ type Resource = {
 };
 
 type SupabaseResource = Omit<Resource, "has_access">;
-
-type ResourceMapping = {
-  resource_id: string;
-  resources: SupabaseResource | SupabaseResource[] | null;
-};
 
 type LearningSubject = {
   id: string;
@@ -75,19 +60,13 @@ type LearningCurriculumVersion = {
 };
 
 function getSingleResource(
-  resources:
-    | SupabaseResource
-    | SupabaseResource[]
-    | null
-    | undefined,
+  resources: SupabaseResource | SupabaseResource[] | null | undefined,
 ): Resource | null {
   if (!resources) {
     return null;
   }
 
-  const resource = Array.isArray(resources)
-    ? resources[0]
-    : resources;
+  const resource = Array.isArray(resources) ? resources[0] : resources;
 
   if (!resource) {
     return null;
@@ -101,157 +80,111 @@ function getSingleResource(
 
 /**
  * Resolve the published learning program and its single published
- * curriculum version.
- *
- * This keeps the existing Mathematics behaviour intact:
- * - program must be PUBLISHED
- * - exactly one curriculum version must be PUBLISHED
+ * curriculum version (cached per request).
  */
-async function resolvePublishedLearningContext(
-  classSlug: string,
-): Promise<{
-  supabase: Awaited<
-    ReturnType<typeof createLearningSupabaseClient>
-  >;
-  program: LearningProgram;
-  curriculumVersion: LearningCurriculumVersion;
-}> {
-  const normalizedClassSlug =
-    classSlug.trim().toLowerCase();
+const resolvePublishedLearningContext = cache(
+  async (
+    classSlug: string,
+  ): Promise<{
+    supabase: Awaited<ReturnType<typeof createLearningSupabaseClient>>;
+    program: LearningProgram;
+    curriculumVersion: LearningCurriculumVersion;
+  }> => {
+    const normalizedClassSlug = classSlug.trim().toLowerCase();
 
-  if (!normalizedClassSlug) {
-    throw new Error("Class slug is required.");
-  }
+    if (!normalizedClassSlug) {
+      throw new Error("Class slug is required.");
+    }
 
-  const supabase =
-    await createLearningSupabaseClient();
+    const supabase = await createLearningSupabaseClient();
 
-  // ------------------------------------------------------------
-  // 1. Resolve Program
-  // ------------------------------------------------------------
+    // ------------------------------------------------------------
+    // 1. Resolve Program
+    // ------------------------------------------------------------
 
-  const {
-    data: program,
-    error: programError,
-  } = await supabase
-    .from("programs")
-    .select(`
-      id,
-      name,
-      slug,
-      status
-    `)
-    .eq("slug", normalizedClassSlug)
-    .eq("status", "PUBLISHED")
-    .maybeSingle();
+    const { data: program, error: programError } = await supabase
+      .from("programs")
+      .select(`
+        id,
+        name,
+        slug,
+        status
+      `)
+      .eq("slug", normalizedClassSlug)
+      .eq("status", "PUBLISHED")
+      .maybeSingle();
 
-  if (programError) {
-    throw new Error(
-      `Failed to load learning program: ${programError.message}`,
-    );
-  }
+    if (programError) {
+      throw new Error(
+        `Failed to load learning program: ${programError.message}`,
+      );
+    }
 
-  if (!program) {
-    throw new Error(
-      "The requested class is not available.",
-    );
-  }
+    if (!program) {
+      throw new Error("The requested class is not available.");
+    }
 
-  // ------------------------------------------------------------
-  // 2. Resolve Published Curriculum Version
-  // ------------------------------------------------------------
+    // ------------------------------------------------------------
+    // 2. Resolve Published Curriculum Version
+    // ------------------------------------------------------------
 
-  const {
-    data: curriculumVersions,
-    error: versionError,
-  } = await supabase
-    .from("curriculum_versions")
-    .select(`
-      id,
-      session,
-      slug,
-      status,
-      created_at
-    `)
-    .eq("program_id", program.id)
-    .eq("status", "PUBLISHED")
-    .order("created_at", {
-      ascending: false,
-    });
+    const { data: curriculumVersions, error: versionError } = await supabase
+      .from("curriculum_versions")
+      .select(`
+        id,
+        session,
+        slug,
+        status,
+        created_at
+      `)
+      .eq("program_id", program.id)
+      .eq("status", "PUBLISHED")
+      .order("created_at", {
+        ascending: false,
+      });
 
-  if (versionError) {
-    throw new Error(
-      `Failed to load curriculum version: ${versionError.message}`,
-    );
-  }
+    if (versionError) {
+      throw new Error(
+        `Failed to load curriculum version: ${versionError.message}`,
+      );
+    }
 
-  if (
-    !curriculumVersions ||
-    curriculumVersions.length === 0
-  ) {
-    throw new Error(
-      "No published curriculum is available for this class.",
-    );
-  }
+    if (!curriculumVersions || curriculumVersions.length === 0) {
+      throw new Error("No published curriculum is available for this class.");
+    }
 
-  /**
-   * Keep the current safety rule.
-   *
-   * We are NOT changing session/version architecture here.
-   * Session rollover will be handled separately.
-   */
-  if (curriculumVersions.length > 1) {
-    throw new Error(
-      `Multiple published curriculum versions found for ${program.name}.`,
-    );
-  }
+    if (curriculumVersions.length > 1) {
+      throw new Error(
+        `Multiple published curriculum versions found for ${program.name}.`,
+      );
+    }
 
-  return {
-    supabase,
-    program,
-    curriculumVersion: curriculumVersions[0],
-  };
-}
+    return {
+      supabase,
+      program,
+      curriculumVersion: curriculumVersions[0],
+    };
+  },
+);
 
 /**
  * Get the root subjects of a class.
- *
- * Example:
- *
- * Class IX
- * ├── Mathematics
- * └── Science
- *
- * Science is returned as a root subject here.
- *
- * This function does NOT read canonical_nodes, so the existing
- * curriculum layer remains dependent only on curriculum_nodes.
  */
-export async function getLearningSubjects(
-  classSlug: string,
-): Promise<{
+export async function getLearningSubjects(classSlug: string): Promise<{
   program: LearningProgram;
   curriculumVersion: LearningCurriculumVersion;
   subjects: LearningSubject[];
 }> {
   await requireLearningAuth();
 
-  const {
-    supabase,
-    program,
-    curriculumVersion,
-  } = await resolvePublishedLearningContext(
-    classSlug,
-  );
+  const { supabase, program, curriculumVersion } =
+    await resolvePublishedLearningContext(classSlug);
 
   // ------------------------------------------------------------
   // Root Subject Nodes
   // ------------------------------------------------------------
 
-  const {
-    data: rootNodes,
-    error: rootNodesError,
-  } = await supabase
+  const { data: rootNodes, error: rootNodesError } = await supabase
     .from("curriculum_nodes")
     .select(`
       id,
@@ -260,10 +193,7 @@ export async function getLearningSubjects(
       sequence_order,
       canonical_node_id
     `)
-    .eq(
-      "curriculum_version_id",
-      curriculumVersion.id,
-    )
+    .eq("curriculum_version_id", curriculumVersion.id)
     .eq("status", "ACTIVE")
     .is("parent_node_id", null)
     .order("sequence_order", {
@@ -291,34 +221,6 @@ export async function getLearningSubjects(
 
 /**
  * Get curriculum children for a class.
- *
- * Existing behaviour:
- *
- *   getLearningCurriculum("class-9")
- *
- * continues to mean:
- *
- *   Mathematics -> Mathematics Chapters
- *
- * New behaviour:
- *
- *   getLearningCurriculum("class-9", {
- *     parentNodeId: scienceNodeId
- *   })
- *
- * means:
- *
- *   Science -> Physics / Chemistry / Biology
- *
- * And:
- *
- *   getLearningCurriculum("class-9", {
- *     parentNodeId: physicsNodeId
- *   })
- *
- * means:
- *
- *   Physics -> Physics Chapters
  */
 export async function getLearningCurriculum(
   classSlug: string,
@@ -326,30 +228,14 @@ export async function getLearningCurriculum(
 ) {
   await requireLearningAuth();
 
-  const includeLockedNotes =
-    options.includeLockedNotes === true;
+  const includeLockedNotes = options.includeLockedNotes === true;
+  const parentNodeId = options.parentNodeId?.trim() || null;
 
-  const parentNodeId =
-    options.parentNodeId?.trim() || null;
-
-  const {
-    supabase,
-    program,
-    curriculumVersion,
-  } = await resolvePublishedLearningContext(
-    classSlug,
-  );
+  const { supabase, program, curriculumVersion } =
+    await resolvePublishedLearningContext(classSlug);
 
   // ------------------------------------------------------------
   // 3. Resolve Parent Nodes
-  //
-  // Existing behaviour:
-  //   parentNodeId absent
-  //   -> use root nodes
-  //
-  // New behaviour:
-  //   parentNodeId provided
-  //   -> use that node as the parent
   // ------------------------------------------------------------
 
   let parentNodes:
@@ -363,10 +249,7 @@ export async function getLearningCurriculum(
     | null = null;
 
   if (parentNodeId) {
-    const {
-      data: parentNode,
-      error: parentNodeError,
-    } = await supabase
+    const { data: parentNode, error: parentNodeError } = await supabase
       .from("curriculum_nodes")
       .select(`
         id,
@@ -376,10 +259,7 @@ export async function getLearningCurriculum(
         canonical_node_id
       `)
       .eq("id", parentNodeId)
-      .eq(
-        "curriculum_version_id",
-        curriculumVersion.id,
-      )
+      .eq("curriculum_version_id", curriculumVersion.id)
       .eq("status", "ACTIVE")
       .maybeSingle();
 
@@ -390,17 +270,12 @@ export async function getLearningCurriculum(
     }
 
     if (!parentNode) {
-      throw new Error(
-        "The requested curriculum node is not available.",
-      );
+      throw new Error("The requested curriculum node is not available.");
     }
 
     parentNodes = [parentNode];
   } else {
-    const {
-      data: rootNodes,
-      error: rootNodesError,
-    } = await supabase
+    const { data: rootNodes, error: rootNodesError } = await supabase
       .from("curriculum_nodes")
       .select(`
         id,
@@ -409,10 +284,7 @@ export async function getLearningCurriculum(
         sequence_order,
         canonical_node_id
       `)
-      .eq(
-        "curriculum_version_id",
-        curriculumVersion.id,
-      )
+      .eq("curriculum_version_id", curriculumVersion.id)
       .eq("status", "ACTIVE")
       .is("parent_node_id", null)
       .order("sequence_order", {
@@ -434,18 +306,13 @@ export async function getLearningCurriculum(
     parentNodes = rootNodes;
   }
 
-  const parentNodeIds = parentNodes.map(
-    (node) => node.id,
-  );
+  const parentNodeIds = parentNodes.map((node) => node.id);
 
   // ------------------------------------------------------------
   // 4. Load Active Children + Visible Resources
   // ------------------------------------------------------------
 
-  const {
-    data,
-    error,
-  } = await supabase
+  const { data, error } = await supabase
     .from("curriculum_nodes")
     .select(`
       id,
@@ -468,10 +335,7 @@ export async function getLearningCurriculum(
         )
       )
     `)
-    .eq(
-      "curriculum_version_id",
-      curriculumVersion.id,
-    )
+    .eq("curriculum_version_id", curriculumVersion.id)
     .eq("status", "ACTIVE")
     .in("parent_node_id", parentNodeIds)
     .order("sequence_order", {
@@ -487,81 +351,59 @@ export async function getLearningCurriculum(
   const chapters = data ?? [];
 
   // ------------------------------------------------------------
-  // 5. Normal behaviour
-  //
-  // RLS decides which resources are visible.
-  //
-  // This is exactly the existing behaviour when
-  // includeLockedNotes=false.
+  // 5. Normal behaviour (includeLockedNotes=false)
   // ------------------------------------------------------------
 
   if (!includeLockedNotes) {
     return chapters.map((chapter) => ({
       ...chapter,
+      resource_curriculum_nodes: (chapter.resource_curriculum_nodes ?? []).map(
+        (mapping) => {
+          const resource = getSingleResource(mapping.resources);
 
-      resource_curriculum_nodes: (
-        chapter.resource_curriculum_nodes ?? []
-      ).map((mapping) => {
-        const resource = getSingleResource(
-          mapping.resources,
-        );
-
-        return {
-          ...mapping,
-
-          resources: resource
-            ? {
-                ...resource,
-                has_access: true,
-              }
-            : null,
-        };
-      }),
+          return {
+            ...mapping,
+            resources: resource
+              ? {
+                  ...resource,
+                  has_access: true,
+                }
+              : null,
+          };
+        },
+      ),
     }));
   }
 
   // ------------------------------------------------------------
   // 6. Find published Notes which may be hidden by RLS
-  //
-  // Admin client is used ONLY for metadata discovery.
-  // Actual access is still checked through the authenticated
-  // client.
   // ------------------------------------------------------------
 
-  const adminSupabase =
-    createAdminSupabaseClient();
-
-  const chapterIds = chapters.map(
-    (chapter) => chapter.id,
-  );
+  const adminSupabase = createAdminSupabaseClient();
+  const chapterIds = chapters.map((chapter) => chapter.id);
 
   if (chapterIds.length === 0) {
     return chapters;
   }
 
-  const {
-    data: publishedNoteMappings,
-    error: publishedNoteMappingsError,
-  } = await adminSupabase
-    .from("resource_curriculum_nodes")
-    .select(`
-      curriculum_node_id,
-      resource_id,
-      resources (
-        id,
-        title,
-        slug,
-        resource_type,
-        access_type,
-        status,
-        display_order,
-        content_source
-      )
-    `)
-    .in(
-      "curriculum_node_id",
-      chapterIds,
-    );
+  const { data: publishedNoteMappings, error: publishedNoteMappingsError } =
+    await adminSupabase
+      .from("resource_curriculum_nodes")
+      .select(`
+        curriculum_node_id,
+        resource_id,
+        resources (
+          id,
+          title,
+          slug,
+          resource_type,
+          access_type,
+          status,
+          display_order,
+          content_source
+        )
+      `)
+      .in("curriculum_node_id", chapterIds);
 
   if (publishedNoteMappingsError) {
     throw new Error(
@@ -573,15 +415,11 @@ export async function getLearningCurriculum(
   // 7. Resources already visible through authenticated RLS
   // ------------------------------------------------------------
 
-  const visibleResourceIds =
-    new Set<string>();
+  const visibleResourceIds = new Set<string>();
 
   for (const chapter of chapters) {
-    for (const mapping of
-      chapter.resource_curriculum_nodes ?? []) {
-      const resource = getSingleResource(
-        mapping.resources,
-      );
+    for (const mapping of chapter.resource_curriculum_nodes ?? []) {
+      const resource = getSingleResource(mapping.resources);
 
       if (
         resource &&
@@ -597,14 +435,10 @@ export async function getLearningCurriculum(
   // 8. Collect unique published Notes
   // ------------------------------------------------------------
 
-  const uniqueNoteResources =
-    new Map<string, Resource>();
+  const uniqueNoteResources = new Map<string, Resource>();
 
-  for (const mapping of
-    publishedNoteMappings ?? []) {
-    const resource = getSingleResource(
-      mapping.resources,
-    );
+  for (const mapping of publishedNoteMappings ?? []) {
+    const resource = getSingleResource(mapping.resources);
 
     if (
       !resource ||
@@ -614,64 +448,53 @@ export async function getLearningCurriculum(
       continue;
     }
 
-    uniqueNoteResources.set(
-      resource.id,
-      resource,
-    );
+    uniqueNoteResources.set(resource.id, resource);
   }
 
   // ------------------------------------------------------------
-  // 9. Determine access for every published Note
+  // 9. Determine access for every published Note (IN PARALLEL)
   // ------------------------------------------------------------
 
-  const noteAccessMap =
-    new Map<string, boolean>();
+  const noteAccessMap = new Map<string, boolean>();
+  const premiumNotesToCheck: Resource[] = [];
 
-  for (const resource of
-    uniqueNoteResources.values()) {
-    // FREE Notes are accessible.
-    if (resource.access_type === "FREE") {
-      noteAccessMap.set(
-        resource.id,
-        true,
-      );
-
-      continue;
+  for (const resource of uniqueNoteResources.values()) {
+    if (
+      resource.access_type === "FREE" ||
+      visibleResourceIds.has(resource.id)
+    ) {
+      noteAccessMap.set(resource.id, true);
+    } else {
+      premiumNotesToCheck.push(resource);
     }
+  }
 
-    // If RLS already returned the resource,
-    // the user has access.
-    if (visibleResourceIds.has(resource.id)) {
-      noteAccessMap.set(
-        resource.id,
-        true,
-      );
+  if (premiumNotesToCheck.length > 0) {
+    const accessResults = await Promise.all(
+      premiumNotesToCheck.map(async (resource) => {
+        const { data: hasAccess, error: accessError } = await supabase.rpc(
+          "user_has_learning_product_access",
+          {
+            p_resource_id: resource.id,
+          },
+        );
 
-      continue;
-    }
+        if (accessError) {
+          throw new Error(
+            `Failed to verify Note access: ${accessError.message}`,
+          );
+        }
 
-    // Premium Note hidden by RLS ->
-    // explicitly check entitlement.
-    const {
-      data: hasAccess,
-      error: accessError,
-    } = await supabase.rpc(
-      "user_has_learning_product_access",
-      {
-        p_resource_id: resource.id,
-      },
+        return {
+          id: resource.id,
+          hasAccess: hasAccess === true,
+        };
+      }),
     );
 
-    if (accessError) {
-      throw new Error(
-        `Failed to verify Note access: ${accessError.message}`,
-      );
+    for (const result of accessResults) {
+      noteAccessMap.set(result.id, result.hasAccess);
     }
-
-    noteAccessMap.set(
-      resource.id,
-      hasAccess === true,
-    );
   }
 
   // ------------------------------------------------------------
@@ -679,114 +502,71 @@ export async function getLearningCurriculum(
   // ------------------------------------------------------------
 
   return chapters.map((chapter) => {
-    const existingMappings =
-      chapter.resource_curriculum_nodes ?? [];
-
-    const existingResourceIds =
-      new Set<string>();
+    const existingMappings = chapter.resource_curriculum_nodes ?? [];
+    const existingResourceIds = new Set<string>();
 
     for (const mapping of existingMappings) {
-      const resource = getSingleResource(
-        mapping.resources,
-      );
+      const resource = getSingleResource(mapping.resources);
 
       if (resource?.id) {
-        existingResourceIds.add(
-          resource.id,
-        );
+        existingResourceIds.add(resource.id);
       }
     }
 
-    const additionalMappings =
-      (publishedNoteMappings ?? [])
-        .filter((mapping) => {
-          const resource =
-            getSingleResource(
-              mapping.resources,
-            );
+    const additionalMappings = (publishedNoteMappings ?? [])
+      .filter((mapping) => {
+        const resource = getSingleResource(mapping.resources);
 
-          return (
-            mapping.curriculum_node_id ===
-              chapter.id &&
-            resource &&
-            resource.resource_type ===
-              "NOTE" &&
-            resource.status ===
-              "PUBLISHED" &&
-            !existingResourceIds.has(
-              mapping.resource_id,
-            )
-          );
-        })
-        .map((mapping) => {
-          const resource =
-            getSingleResource(
-              mapping.resources,
-            );
-
-          return {
-            resource_id:
-              mapping.resource_id,
-
-            resources: resource,
-          };
-        })
-        .filter(
-          (
-            mapping,
-          ): mapping is {
-            resource_id: string;
-            resources: Resource;
-          } =>
-            mapping.resources !== null,
+        return (
+          mapping.curriculum_node_id === chapter.id &&
+          resource &&
+          resource.resource_type === "NOTE" &&
+          resource.status === "PUBLISHED" &&
+          !existingResourceIds.has(mapping.resource_id)
         );
+      })
+      .map((mapping) => {
+        const resource = getSingleResource(mapping.resources);
+
+        return {
+          resource_id: mapping.resource_id,
+          resources: resource,
+        };
+      })
+      .filter(
+        (mapping): mapping is { resource_id: string; resources: Resource } =>
+          mapping.resources !== null,
+      );
 
     const mergedMappings = [
-      ...existingMappings.map(
-        (mapping) => ({
-          ...mapping,
-
-          resources:
-            getSingleResource(
-              mapping.resources,
-            ),
-        }),
-      ),
-
+      ...existingMappings.map((mapping) => ({
+        ...mapping,
+        resources: getSingleResource(mapping.resources),
+      })),
       ...additionalMappings,
     ];
 
     return {
       ...chapter,
+      resource_curriculum_nodes: mergedMappings.map((mapping) => {
+        const resource = mapping.resources;
 
-      resource_curriculum_nodes:
-        mergedMappings.map((mapping) => {
-          const resource =
-            mapping.resources;
+        if (
+          resource &&
+          resource.resource_type === "NOTE" &&
+          resource.status === "PUBLISHED"
+        ) {
+          return {
+            ...mapping,
+            resources: {
+              ...resource,
+              has_access: noteAccessMap.get(resource.id) ?? false,
+            },
+          };
+        }
 
-          if (
-            resource &&
-            resource.resource_type ===
-              "NOTE" &&
-            resource.status ===
-              "PUBLISHED"
-          ) {
-            return {
-              ...mapping,
-
-              resources: {
-                ...resource,
-
-                has_access:
-                  noteAccessMap.get(
-                    resource.id,
-                  ) ?? false,
-              },
-            };
-          }
-
-          return mapping;
-        }),
+        return mapping;
+      }),
     };
   });
 }
